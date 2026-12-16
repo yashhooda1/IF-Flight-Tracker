@@ -10,8 +10,8 @@ No build step, no npm.
 Real-time aircraft on the selected server, coloured by flight phase; click any flight
 for altitude/speed/track plus its flown track and filed plan; a destination panel with
 live ETA, arrival-airport info, current weather + 5-day forecast and a city photo;
-switchable satellite imagery; a day/night terminator; and cloud/wind/precip/temperature
-weather overlays. Pilot lookup shows grade, hours, landings and a paginated logbook.
+switchable satellite imagery; a 3D satellite globe with terrain; a live weather radar
+layer; a day/night terminator; and cloud/wind/precip/temperature weather overlays. Pilot lookup shows grade, hours, landings and a paginated logbook.
 
 > Hosted on Render's free tier, so the first load after a quiet spell waits ~50s while
 > the instance wakes (a spinner shows meanwhile).
@@ -71,13 +71,23 @@ ground speed, vertical speed, track, aircraft type and livery, plus its flown tr
 **Destination panel** (when you click a flight) — arrival airport (ICAO/IATA, name,
 city, field elevation, local time), a live **ETA** computed from the aircraft's
 position and ground speed, current **weather** at the destination with a 5-day
-forecast strip, and a **photo** of the arrival city. Airport data comes from an
+forecast strip (switch between **°C** and **°F** in the weather header; °F also shows
+visibility in statute miles, and the choice is remembered), and a **photo** of the
+arrival city. Airport data comes from an
 offline catalogue (`airportsdata`), so it's instant and needs no network.
 
 **Map layers** (bottom-left control) — switch the base map between the dark vector
 style and **satellite** imagery, and toggle **cloud**, **precipitation**, **wind**
-and **temperature** overlays. A **day/night** terminator shades the half of the
-globe currently in darkness and updates every minute.
+and **temperature** overlays, plus **Live radar** from RainViewer's free public radar
+mosaic (no key; refreshed every 5 minutes while on; native detail up to zoom 7). A
+**day/night** terminator shades the half of the globe currently in darkness and updates
+every minute.
+
+**3D view** (top-bar toggle) — a tiltable, rotatable globe built with MapLibre GL:
+Esri World Imagery draped over real terrain (AWS Open Data Terrarium elevation tiles,
+1.5× exaggeration). Live aircraft, the selected flight's track, plan and destination,
+and the radar layer (if on in 2D) all carry over. MapLibre is only downloaded the
+first time you switch 3D on. Right-drag or Ctrl-drag to tilt and rotate.
 
 **ATC tab** — open frequencies grouped by airport, who's controlling, and the busiest
 airports by inbound/outbound count. Click through for airport status and live ATIS.
