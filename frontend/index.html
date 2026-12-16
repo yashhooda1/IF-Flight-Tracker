@@ -123,6 +123,11 @@ table.log td { padding: 4px 4px; border-top: 1px solid var(--border); }
 .wxnow { display: flex; align-items: center; gap: 10px; margin-top: 4px; }
 .wxnow img { flex: none; }
 .wxtemp { font-size: 26px; font-variant-numeric: tabular-nums; }
+.wxhead { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; }
+.unitsw { display: inline-flex; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
+.unitsw button { border: none; border-radius: 0; padding: 2px 8px; font-size: 11px;
+  background: #131b24; color: var(--muted); }
+.unitsw button.on { background: #1b2836; color: var(--accent); }
 
 .fcstrip { display: flex; gap: 4px; margin-top: 10px; }
 .fcday { flex: 1; text-align: center; padding: 6px 2px; border-radius: 7px; background: #131b24;
@@ -146,6 +151,22 @@ table.log td { padding: 4px 4px; border-top: 1px solid var(--border); }
 .leaflet-control-layers-separator { border-top: 1px solid var(--border); }
 .leaflet-control-layers-selector { accent-color: var(--accent); }
 
+/* ------------------------------------------------------------ 3D globe view */
+#map3d { position: absolute; inset: 0; background: #05080c; }
+#map3d.hidden { display: none; }
+.hint3d { position: absolute; z-index: 2; left: 354px; bottom: 14px; padding: 4px 9px;
+  border-radius: 7px; background: var(--panel); border: 1px solid var(--border);
+  color: var(--muted); font-size: 11px; pointer-events: none; }
+.pop3d .maplibregl-popup-content { background: #131b24; color: var(--text); padding: 4px 8px;
+  border-radius: 6px; font-size: 12px; box-shadow: none; border: 1px solid var(--border); }
+.pop3d .maplibregl-popup-tip { display: none; }
+#map3d .maplibregl-ctrl button { padding: 0; border: 0; border-radius: 0; background-color: transparent; }
+#map3d .maplibregl-ctrl-group { background: var(--panel); border: 1px solid var(--border); }
+#map3d .maplibregl-ctrl-group button + button { border-top-color: var(--border); }
+#map3d .maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: invert(1); }
+#map3d .maplibregl-ctrl-attrib { background: rgba(17, 23, 31, .8); color: var(--muted); }
+#map3d .maplibregl-ctrl-attrib a { color: var(--muted); }
+
 /* --------------------------------------------------------------- wake banner */
 #wakeBanner {
   position: absolute; z-index: 700; top: 50%; left: 50%; transform: translate(-50%, -50%);
@@ -160,6 +181,7 @@ table.log td { padding: 4px 4px; border-top: 1px solid var(--border); }
 </head>
 <body>
 <div id="map"></div>
+<div id="map3d" class="hidden"><div class="hint3d">Right-drag or Ctrl-drag to tilt and rotate</div></div>
 
 <div id="wakeBanner" class="hidden">
   <div class="spin"></div>
@@ -175,6 +197,7 @@ table.log td { padding: 4px 4px; border-top: 1px solid var(--border); }
   <select id="serverSelect" title="Live server"></select>
   <div id="status" class="status">connecting…</div>
   <div class="spacer"></div>
+  <label class="toggle" title="3D satellite globe with terrain"><input type="checkbox" id="show3d" /> 3D</label>
   <label class="toggle"><input type="checkbox" id="showAtc" checked /> ATC</label>
   <label class="toggle"><input type="checkbox" id="showAirports" checked /> Airports</label>
   <label class="toggle"><input type="checkbox" id="autoRefresh" checked /> Auto <span id="countdown">15</span>s</label>

@@ -64,9 +64,55 @@ const wxPrecip = wxLayer('precipitation');
 const wxWind = wxLayer('wind');
 const wxTemp = wxLayer('temp');
 
+// ------------------------------------------------------------------ live radar
+// RainViewer's public radar mosaic: keyless, a new frame every ~10 minutes,
+// native zoom up to 7 (Leaflet stretches it past that). The tile URL changes with
+// each frame, so we look up the newest one when the layer is switched on and
+// every few minutes while it stays on.
+const RADAR_INDEX = 'https://api.rainviewer.com/public/weather-maps.json';
+const RADAR_REFRESH_MS = 5 * 60 * 1000;
+const BLANK_TILE = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+const radar = { url: null, timer: null };
+
+const radarLayer = L.tileLayer(BLANK_TILE, {
+  opacity: 0.7, maxNativeZoom: 7, maxZoom: 18, zIndex: 5,
+  attribution: 'Radar &copy; <a href="https://www.rainviewer.com/" target="_blank" rel="noopener">RainViewer</a>',
+});
+
+async function updateRadarFrame() {
+  try {
+    const res = await fetch(RADAR_INDEX, { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const j = await res.json();
+    const frames = (j.radar && j.radar.past) || [];
+    const last = frames[frames.length - 1];
+    if (!last || !j.host) return;
+    // 256px tiles, colour scheme 2 (Universal Blue), smoothed, snow shown apart.
+    const url = j.host + last.path + '/256/{z}/{x}/{y}/2/1_1.png';
+    if (url === radar.url) return;
+    radar.url = url;
+    radarLayer.setUrl(url);
+    sync3dRadar();
+  } catch (_) {
+    // Radar is a nice-to-have; leave the last good frame (or nothing) on screen.
+  }
+}
+
+radarLayer.on('add', () => {
+  updateRadarFrame();
+  clearInterval(radar.timer);
+  radar.timer = setInterval(updateRadarFrame, RADAR_REFRESH_MS);
+});
+radarLayer.on('remove', () => {
+  clearInterval(radar.timer);
+  radar.timer = null;
+  sync3dRadar();
+});
+
 L.control.layers(
   { 'Dark map': darkBase, 'Satellite': satelliteBase },
   {
+    'Live radar': radarLayer,
     'Clouds': wxClouds,
     'Precipitation': wxPrecip,
     'Wind': wxWind,
@@ -229,6 +275,7 @@ function renderFlights() {
     list.appendChild(li);
   });
   $('#flightCount').textContent = visible.length + ' of ' + state.flights.length + ' flights';
+  sync3dFlights();
 }
 
 function renderAtc() {
@@ -254,7 +301,7 @@ function renderAtc() {
       '<span class="tag atc">' + apt.frequencies.length + '</span></div>' +
       '<div class="sub">' + esc(types) + '</div>' +
       '<div class="sub">' + esc([...new Set(apt.frequencies.map((f) => f.username).filter(Boolean))].join(', ')) + '</div>';
-    li.onclick = () => { map.setView([apt.latitude, apt.longitude], 9); showAtis(apt.icao); };
+    li.onclick = () => { focusMap(apt.latitude, apt.longitude, 9); showAtis(apt.icao); };
     list.appendChild(li);
   });
 
@@ -296,7 +343,7 @@ function renderAirports() {
 }
 
 async function showAirport(a) {
-  if (a.latitude != null) map.setView([a.latitude, a.longitude], 9);
+  if (a.latitude != null) focusMap(a.latitude, a.longitude, 9);
   openDetail(
     '<h2>' + esc(a.airportIcao) + '</h2>' +
     '<dl class="kv">' +
@@ -339,31 +386,45 @@ function selectFlight(id) {
   if (f) { renderDetail(f); loadRoute(f); loadDestination(f); }
 }
 
-function panTo(f) { map.setView([f.latitude, f.longitude], Math.max(map.getZoom(), 6)); }
+function panTo(f) {
+  if (view3d.on) focusMap(f.latitude, f.longitude, 7);
+  else map.setView([f.latitude, f.longitude], Math.max(map.getZoom(), 6));
+}
 
-function renderDetail(f) {
-  if (!f) return;
-  openDetail(
-    '<h2>' + esc(f.callsign || 'Unknown callsign') + '</h2>' +
-    '<div class="sub">' + esc(f.username || 'unlinked account') +
-    (f.virtualOrganization ? ' · <span class="tag">' + esc(f.virtualOrganization) + '</span>' : '') +
-    '</div>' +
-    '<dl class="kv">' +
-    kv('Aircraft', f.aircraftName || '—') +
+function flightKv(f) {
+  return kv('Aircraft', f.aircraftName || '—') +
     kv('Livery', f.liveryName || '—') +
     kv('Altitude', fmt.alt(f.altitude)) +
     kv('Ground speed', fmt.spd(f.speed)) +
     kv('Vertical speed', fmt.vs(f.verticalSpeed)) +
     kv('Track / heading', fmt.deg(f.track) + ' / ' + fmt.deg(f.heading)) +
     kv('Position', f.latitude.toFixed(3) + ', ' + f.longitude.toFixed(3)) +
-    kv('Last report', fmt.date(f.lastReport)) +
+    kv('Last report', fmt.date(f.lastReport));
+}
+
+function renderDetail(f) {
+  if (!f) return;
+  // On an auto-refresh of the same flight, update only the live numbers so the
+  // destination, weather and flight plan already loaded below stay in place.
+  const live = $('#flightKv');
+  if (live && live.dataset.flight === String(f.flightId) &&
+      !$('#detail').classList.contains('hidden')) {
+    live.innerHTML = flightKv(f);
+    return;
+  }
+  openDetail(
+    '<h2>' + esc(f.callsign || 'Unknown callsign') + '</h2>' +
+    '<div class="sub">' + esc(f.username || 'unlinked account') +
+    (f.virtualOrganization ? ' · <span class="tag">' + esc(f.virtualOrganization) + '</span>' : '') +
+    '</div>' +
+    '<dl class="kv" id="flightKv" data-flight="' + esc(f.flightId) + '">' + flightKv(f) +
     '</dl>' +
     '<div id="destBox" class="destbox">loading destination…</div>' +
     '<div id="fpBox" class="sub" style="margin-top:10px">loading flight plan…</div>' +
     '<div class="pager"><button id="pilotFromFlight">Pilot logbook</button>' +
     '<button id="centreBtn">Centre map</button></div>'
   );
-  $('#centreBtn').onclick = () => panTo(f);
+  $('#centreBtn').onclick = () => panTo(findFlight(f.flightId) || f);
   $('#pilotFromFlight').onclick = () => {
     switchTab('pilot');
     if (f.username) { $('#pilotName').value = f.username; $('#pilotForm').requestSubmit(); }
@@ -373,12 +434,16 @@ function renderDetail(f) {
 
 async function loadRoute(f) {
   routeLayer.clearLayers();
+  const r3 = state.route3d = { flown: [], plan: [], dest: null };   // mirrored on the 3D globe
+  sync3dRoute();
   const base = '/api/sessions/' + state.sessionId + '/flights/' + f.flightId;
 
   api(base + '/route').then((points) => {
     if (!Array.isArray(points) || !points.length) return;
     const latlngs = points.map((p) => [p.latitude, p.longitude]);
     L.polyline(latlngs, { color: '#4ea1ff', weight: 2, opacity: 0.85 }).addTo(routeLayer);
+    r3.flown = latlngs;
+    sync3dRoute();
   }).catch(() => {});
 
   api(base + '/flightplan').then((fp) => {
@@ -395,6 +460,8 @@ async function loadRoute(f) {
       pts.forEach((p) => L.circleMarker([p.location.latitude, p.location.longitude],
         { radius: 2.5, color: '#ffb454', fillOpacity: 1 })
         .bindTooltip(esc(p.identifier || p.name || '')).addTo(routeLayer));
+      r3.plan = pts.map((p) => [p.location.latitude, p.location.longitude]);
+      sync3dRoute();
     }
     const box = $('#fpBox');
     if (box) {
@@ -493,6 +560,7 @@ async function loadDestination(f) {
       icon: L.divIcon({ className: '',
         html: '<div class="dest-badge">&#9992; ' + esc(a.icao) + '</div>', iconSize: [null, null] }),
     }).addTo(routeLayer);
+    if (state.route3d) { state.route3d.dest = [a.latitude, a.longitude]; sync3dRoute(); }
   }
 
   loadWeather(a);
@@ -511,18 +579,49 @@ async function loadWeather(a) {
     b.innerHTML = '<span class="sub">Add an OpenWeatherMap key (IF_OWM_API_KEY) for live weather.</span>';
     return;
   }
+  state.wx = wx;          // kept so the °C/°F switch can re-render without refetching
+  renderWeather();
+}
+
+// Units for the arrival weather. °C pairs with km visibility, °F with statute
+// miles (as in US METARs). Wind stays in knots either way. The choice is saved
+// in localStorage so it sticks between visits.
+const UNIT_KEY = 'ift.tempUnit';
+let tempUnit = 'C';
+try { if (localStorage.getItem(UNIT_KEY) === 'F') tempUnit = 'F'; } catch (_) {}
+
+const toTemp = (c) => Math.round(tempUnit === 'F' ? (c * 9) / 5 + 32 : c);
+const toVis = (km) => {
+  if (km == null) return '—';
+  if (tempUnit === 'F') return (Math.round(km * 0.621371 * 10) / 10) + ' mi';
+  return km + ' km';
+};
+
+function setTempUnit(u) {
+  tempUnit = u === 'F' ? 'F' : 'C';
+  try { localStorage.setItem(UNIT_KEY, tempUnit); } catch (_) {}
+  renderWeather();
+}
+
+function renderWeather() {
+  const b = $('#wxBox');
+  const wx = state.wx;
+  if (!b || !wx || !wx.current) return;
   const c = wx.current;
   const icon = owmIcon(c.icon);
+  const unitBtn = (u) => '<button type="button" data-unit="' + u + '"' +
+    (tempUnit === u ? ' class="on"' : '') + '>°' + u + '</button>';
   b.innerHTML =
-    '<div class="hint" style="margin-top:6px">Weather at arrival</div>' +
+    '<div class="wxhead"><span class="hint">Weather at arrival</span>' +
+    '<span class="unitsw" title="Temperature units">' + unitBtn('C') + unitBtn('F') + '</span></div>' +
     '<div class="wxnow">' +
     (icon ? '<img src="' + icon + '" width="48" height="48" alt="">' : '') +
-    '<div class="wxtemp">' + Math.round(c.temp) + '°C</div>' +
+    '<div class="wxtemp">' + toTemp(c.temp) + '°' + tempUnit + '</div>' +
     '<div class="sub">' + esc(c.description || '') +
     '<br>wind ' + Math.round(c.windSpeedKts) + ' kt' +
     (c.windDir != null ? ' @ ' + Math.round(c.windDir) + '°' : '') +
     '<br>cloud ' + (c.cloudCover != null ? c.cloudCover + '%' : '—') +
-    ' · vis ' + (c.visibilityKm != null ? c.visibilityKm + ' km' : '—') +
+    ' · vis ' + toVis(c.visibilityKm) +
     '</div></div>' +
     (wx.forecast && wx.forecast.length
       ? '<div class="fcstrip">' + wx.forecast.map((d) => {
@@ -530,10 +629,13 @@ async function loadWeather(a) {
           const fi = owmIcon(d.icon);
           return '<div class="fcday"><div class="sub">' + esc(wd) + '</div>' +
             (fi ? '<img src="' + fi + '" width="34" height="34" alt="">' : '') +
-            '<div class="mono">' + Math.round(d.tempMax) + '°</div>' +
-            '<div class="sub mono">' + Math.round(d.tempMin) + '°</div></div>';
+            '<div class="mono">' + toTemp(d.tempMax) + '°</div>' +
+            '<div class="sub mono">' + toTemp(d.tempMin) + '°</div></div>';
         }).join('') + '</div>'
       : '');
+  b.querySelectorAll('.unitsw button').forEach((btn) => {
+    btn.onclick = () => setTempUnit(btn.dataset.unit);
+  });
 }
 
 async function loadPhoto(city, flightId) {
@@ -628,6 +730,249 @@ async function loadLogbook(userId, page) {
   }
 }
 
+// --------------------------------------------------------- 3D satellite globe
+// A second, WebGL view built on MapLibre GL: Esri World Imagery draped over a
+// globe with real terrain (AWS Open Data "Terrarium" elevation tiles), tiltable
+// and rotatable. All sources are keyless. MapLibre is only downloaded the first
+// time 3D is switched on, so the 2D map loads exactly as before.
+const MAPLIBRE_VER = '5.24.2';
+const MAPLIBRE_BASE = 'https://unpkg.com/maplibre-gl@' + MAPLIBRE_VER + '/dist/';
+const PLANE_PATH = 'M12 2c.6 0 1 .9 1 2v5.2l8 4.4v2l-8-2.4v4.5l2.6 1.8v1.6L12 20l-3.6.9v-1.6L11 17.7v-4.5L3 15.6v-2l8-4.4V4c0-1.1.4-2 1-2z';
+const PLANE_COLORS = ['#8b98a8', '#46d17f', '#ffb454', '#4ea1ff', '#ffffff'];
+
+const view3d = { on: false, map: null, ready: false, loading: null, radarUrl: null, popup: null };
+
+function loadAsset(tag, attrs) {
+  return new Promise((resolve, reject) => {
+    const el = document.createElement(tag);
+    Object.assign(el, attrs);
+    el.onload = resolve;
+    el.onerror = () => reject(new Error('Could not load ' + (attrs.src || attrs.href)));
+    document.head.appendChild(el);
+  });
+}
+
+function ensureMapLibre() {
+  if (window.maplibregl) return Promise.resolve();
+  if (!view3d.loading) {
+    view3d.loading = Promise.all([
+      loadAsset('link', { rel: 'stylesheet', href: MAPLIBRE_BASE + 'maplibre-gl.css' }),
+      loadAsset('script', { src: MAPLIBRE_BASE + 'maplibre-gl.js' }),
+    ]).catch((err) => { view3d.loading = null; throw err; });
+  }
+  return view3d.loading;
+}
+
+// Same plane silhouette as the 2D markers, rasterised once per phase colour.
+function planeImage(color) {
+  const px = 48;
+  const c = document.createElement('canvas');
+  c.width = c.height = px;
+  const g = c.getContext('2d');
+  g.shadowColor = 'rgba(0,0,0,.9)';
+  g.shadowBlur = 4;
+  g.scale(px / 24, px / 24);
+  g.fillStyle = color;
+  g.fill(new Path2D(PLANE_PATH));
+  return g.getImageData(0, 0, px, px);
+}
+const planeImageId = (color) => 'plane-' + color.slice(1);
+
+function build3dMap() {
+  const ll = map.getCenter();
+  const m = new maplibregl.Map({
+    container: 'map3d',
+    center: [ll.lng, ll.lat],
+    zoom: Math.max(map.getZoom() - 1, 1),   // MapLibre tiles are 512px, Leaflet's 256px
+    pitch: 50,
+    maxPitch: 80,
+    attributionControl: { compact: true },
+    style: {
+      version: 8,
+      projection: { type: 'globe' },
+      sources: {
+        satellite: {
+          type: 'raster',
+          tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
+          tileSize: 256, maxzoom: 18,
+          attribution: 'Imagery &copy; Esri · flight data: Infinite Flight Live API',
+        },
+        terrain: {
+          type: 'raster-dem',
+          tiles: ['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],
+          tileSize: 256, maxzoom: 15, encoding: 'terrarium',
+          attribution: 'Terrain: Mapzen / AWS Open Data',
+        },
+      },
+      layers: [{ id: 'satellite', type: 'raster', source: 'satellite' }],
+      terrain: { source: 'terrain', exaggeration: 1.5 },
+      sky: {
+        'sky-color': '#0b1d33',
+        'horizon-color': '#3d6f9e',
+        'fog-color': '#0b0f14',
+        'sky-horizon-blend': 0.5,
+        'horizon-fog-blend': 0.6,
+        'fog-ground-blend': 0.8,
+        'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 1, 5, 1, 8, 0],
+      },
+    },
+  });
+  m.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'bottom-right');
+
+  m.on('load', () => {
+    PLANE_COLORS.forEach((c) => m.addImage(planeImageId(c), planeImage(c), { pixelRatio: 2 }));
+    const empty = { type: 'FeatureCollection', features: [] };
+    m.addSource('route3d', { type: 'geojson', data: empty });
+    m.addSource('flights3d', { type: 'geojson', data: empty });
+
+    m.addLayer({ id: 'route-flown', type: 'line', source: 'route3d',
+      filter: ['==', ['get', 'kind'], 'flown'],
+      paint: { 'line-color': '#4ea1ff', 'line-width': 2.5, 'line-opacity': 0.9 } });
+    m.addLayer({ id: 'route-plan', type: 'line', source: 'route3d',
+      filter: ['==', ['get', 'kind'], 'plan'],
+      paint: { 'line-color': '#ffb454', 'line-width': 1.8, 'line-dasharray': [2, 2] } });
+    m.addLayer({ id: 'route-dest', type: 'circle', source: 'route3d',
+      filter: ['==', ['get', 'kind'], 'dest'],
+      paint: { 'circle-radius': 6, 'circle-color': '#46d17f',
+               'circle-stroke-color': '#0b0f14', 'circle-stroke-width': 2 } });
+    m.addLayer({ id: 'flights-3d', type: 'symbol', source: 'flights3d',
+      layout: {
+        'icon-image': ['get', 'icon'],
+        'icon-rotate': ['get', 'track'],
+        'icon-rotation-alignment': 'map',
+        'icon-pitch-alignment': 'viewport',
+        'icon-size': ['case', ['get', 'sel'], 1.3, 1],
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+        'symbol-sort-key': ['case', ['get', 'sel'], 1, 0],
+      } });
+
+    view3d.popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false,
+      offset: 12, className: 'pop3d' });
+    m.on('mousemove', 'flights-3d', (e) => {
+      m.getCanvas().style.cursor = 'pointer';
+      view3d.popup.setLngLat(e.lngLat).setText(e.features[0].properties.label).addTo(m);
+    });
+    m.on('mouseleave', 'flights-3d', () => {
+      m.getCanvas().style.cursor = '';
+      view3d.popup.remove();
+    });
+    m.on('click', 'flights-3d', (e) => selectFlight(e.features[0].properties.flightId));
+
+    view3d.ready = true;
+    sync3dFlights();
+    sync3dRoute();
+    sync3dRadar();
+  });
+  return m;
+}
+
+function sync3dFlights() {
+  if (!view3d.ready || !view3d.on) return;
+  view3d.map.getSource('flights3d').setData({
+    type: 'FeatureCollection',
+    features: filteredFlights().map((f) => {
+      const sel = f.flightId === state.selectedFlightId;
+      return {
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: [f.longitude, f.latitude] },
+        properties: {
+          flightId: f.flightId,
+          icon: planeImageId(sel ? '#ffffff' : phaseColor(f)),
+          track: f.track || 0,
+          sel,
+          label: (f.callsign || 'n/a') + ' · ' + fmt.alt(f.altitude),
+        },
+      };
+    }),
+  });
+}
+
+function sync3dRoute() {
+  if (!view3d.ready) return;
+  const r = state.route3d;
+  const features = [];
+  const line = (pts, kind) => {
+    if (pts && pts.length > 1) {
+      features.push({ type: 'Feature', properties: { kind },
+        geometry: { type: 'LineString', coordinates: pts.map(([lat, lon]) => [lon, lat]) } });
+    }
+  };
+  if (r) {
+    line(r.flown, 'flown');
+    line(r.plan, 'plan');
+    if (r.dest) {
+      features.push({ type: 'Feature', properties: { kind: 'dest' },
+        geometry: { type: 'Point', coordinates: [r.dest[1], r.dest[0]] } });
+    }
+  }
+  view3d.map.getSource('route3d').setData({ type: 'FeatureCollection', features });
+}
+
+// Mirrors the 2D "Live radar" switch onto the globe.
+function sync3dRadar() {
+  if (!view3d.ready) return;
+  const m = view3d.map;
+  const want = map.hasLayer(radarLayer) && radar.url ? radar.url : null;
+  if (want === view3d.radarUrl) return;
+  if (m.getLayer('radar')) m.removeLayer('radar');
+  if (m.getSource('radar')) m.removeSource('radar');
+  view3d.radarUrl = want;
+  if (!want) return;
+  m.addSource('radar', { type: 'raster', tiles: [want], tileSize: 256, maxzoom: 7,
+    attribution: 'Radar &copy; RainViewer' });
+  m.addLayer({ id: 'radar', type: 'raster', source: 'radar',
+    paint: { 'raster-opacity': 0.7 } }, 'route-flown');
+}
+
+async function set3d(on) {
+  const box = $('#map3d');
+  if (!on) {
+    view3d.on = false;
+    if (view3d.popup) view3d.popup.remove();
+    box.classList.add('hidden');
+    $('#map').style.display = '';
+    map.invalidateSize();
+    if (view3d.map) {
+      const c = view3d.map.getCenter();
+      map.setView([c.lat, c.lng], Math.round(view3d.map.getZoom() + 1));
+    }
+    return;
+  }
+  try {
+    $('#status').textContent = 'loading 3D view…';
+    await ensureMapLibre();
+  } catch (err) {
+    $('#show3d').checked = false;
+    $('#status').textContent = '3D view unavailable: ' + err.message;
+    $('#status').classList.add('err');
+    return;
+  }
+  view3d.on = true;
+  $('#map').style.display = 'none';
+  box.classList.remove('hidden');
+  if (!view3d.map) {
+    view3d.map = build3dMap();
+  } else {
+    const ll = map.getCenter();
+    view3d.map.resize();
+    view3d.map.jumpTo({ center: [ll.lng, ll.lat], zoom: Math.max(map.getZoom() - 1, 1) });
+    sync3dFlights();
+    sync3dRadar();
+  }
+  $('#status').textContent = state.flights.length + ' flights · 3D view';
+}
+
+// Move whichever view is showing.
+function focusMap(lat, lon, zoom) {
+  if (view3d.on && view3d.map) {
+    view3d.map.flyTo({ center: [lon, lat], zoom: Math.max(view3d.map.getZoom(), zoom - 1),
+                       pitch: Math.max(view3d.map.getPitch(), 50) });
+  } else {
+    map.setView([lat, lon], zoom);
+  }
+}
+
 // -------------------------------------------------------------------- wiring
 function switchTab(name) {
   document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t.dataset.tab === name));
@@ -639,6 +984,8 @@ $('#serverSelect').onchange = (e) => {
   state.sessionId = e.target.value;
   state.selectedFlightId = null;
   routeLayer.clearLayers();
+  state.route3d = null;
+  sync3dRoute();
   flightLayer.clearLayers();
   markers.clear();
   refresh();
@@ -649,8 +996,11 @@ $('#detailClose').onclick = () => {
   $('#detail').classList.add('hidden');
   state.selectedFlightId = null;
   routeLayer.clearLayers();
+  state.route3d = null;
+  sync3dRoute();
   renderFlights();
 };
+$('#show3d').onchange = (e) => set3d(e.target.checked);
 $('#showAtc').onchange = (e) => (e.target.checked ? map.addLayer(atcLayer) : map.removeLayer(atcLayer));
 $('#showAirports').onchange = (e) =>
   (e.target.checked ? map.addLayer(airportLayer) : map.removeLayer(airportLayer));
