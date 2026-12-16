@@ -79,16 +79,26 @@ double-click on the grip puts it back. Airport data comes from an
 offline catalogue (`airportsdata`), so it's instant and needs no network.
 
 **Map layers** (bottom-left control) — switch the base map between the dark vector
-style and **satellite** imagery, and toggle **cloud**, **precipitation**, **wind**
-and **temperature** overlays, plus **Live radar** from RainViewer's free public radar
-mosaic (no key; refreshed every 5 minutes while on; native detail up to zoom 7). A
+style and **satellite** imagery, and toggle **cloud cover (forecast)**, **precipitation**,
+**wind** and **temperature** overlays, plus three live, keyless weather layers:
+
+- **Live radar** — RainViewer's free public radar mosaic, with snow drawn in its own
+  colours (refreshed every 5 minutes while on; native detail up to zoom 7).
+- **Rain · snow · ice (US)** — precipitation type (rain, snow, freezing rain, ice) from
+  NOAA's HRRR model, tiled by the Iowa Environmental Mesonet. Lower 48 only; shows the
+  forecast step nearest the current time and moves on every 15 minutes.
+- **Live clouds (satellite)** — NASA GIBS infrared imagery from GOES-East, GOES-West and
+  Himawari (new image about every 10 minutes). Europe, Africa and the Indian Ocean
+  aren't covered because GIBS has no Meteosat feed.
+
+A legend appears above the layer list for whichever live layers are on. A
 **day/night** terminator shades the half of the globe currently in darkness and updates
 every minute.
 
 **3D view** (top-bar toggle) — a tiltable, rotatable globe built with MapLibre GL:
 Esri World Imagery draped over real terrain (AWS Open Data Terrarium elevation tiles,
 1.5× exaggeration). Live aircraft, the selected flight's track, plan and destination,
-and the radar layer (if on in 2D) all carry over. MapLibre is only downloaded the
+and the live radar, rain/snow/ice and cloud layers (if on in 2D) all carry over. MapLibre is only downloaded the
 first time you switch 3D on. Right-drag or Ctrl-drag to tilt and rotate.
 
 **ATC tab** — open frequencies grouped by airport, who's controlling, and the busiest
