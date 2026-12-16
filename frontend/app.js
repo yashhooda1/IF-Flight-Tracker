@@ -74,8 +74,16 @@ const RADAR_REFRESH_MS = 5 * 60 * 1000;
 const BLANK_TILE = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 const radar = { url: null, timer: null };
 
+// Satellite clouds get their own pane in a "screen" blend, so the dark (warm,
+// clear-sky) parts of the infrared image drop away and only the bright cloud
+// tops show over the map. Radar and rain/snow/ice sit in a pane above them.
+map.createPane('cloudPane');
+Object.assign(map.getPane('cloudPane').style, { zIndex: 250, mixBlendMode: 'screen', pointerEvents: 'none' });
+map.createPane('precipPane');
+Object.assign(map.getPane('precipPane').style, { zIndex: 260, pointerEvents: 'none' });
+
 const radarLayer = L.tileLayer(BLANK_TILE, {
-  opacity: 0.7, maxNativeZoom: 7, maxZoom: 18, zIndex: 5,
+  opacity: 0.7, maxNativeZoom: 7, maxZoom: 18, pane: 'precipPane',
   attribution: 'Radar &copy; <a href="https://www.rainviewer.com/" target="_blank" rel="noopener">RainViewer</a>',
 });
 
@@ -92,7 +100,7 @@ async function updateRadarFrame() {
     if (url === radar.url) return;
     radar.url = url;
     radarLayer.setUrl(url);
-    sync3dRadar();
+    sync3dOverlays();
   } catch (_) {
     // Radar is a nice-to-have; leave the last good frame (or nothing) on screen.
   }
@@ -100,26 +108,159 @@ async function updateRadarFrame() {
 
 radarLayer.on('add', () => {
   updateRadarFrame();
+  sync3dOverlays();
   clearInterval(radar.timer);
   radar.timer = setInterval(updateRadarFrame, RADAR_REFRESH_MS);
 });
 radarLayer.on('remove', () => {
   clearInterval(radar.timer);
   radar.timer = null;
-  sync3dRadar();
+  sync3dOverlays();
+});
+
+// ------------------------------------------------------- live satellite clouds
+// NASA GIBS infrared (band 13) from three geostationary satellites: GOES-East
+// (Americas, Atlantic), GOES-West (Pacific) and Himawari (Asia, Australia).
+// Keyless, a new image about every 10 minutes. GIBS has no Meteosat feed, so
+// Europe, Africa and the Indian Ocean stay clear.
+const GIBS_WMS = 'https://gibs.earthdata.nasa.gov/wms/epsg3857/best/wms.cgi';
+const IR_LAYERS = [
+  'GOES-East_ABI_Band13_Clean_Infrared',
+  'GOES-West_ABI_Band13_Clean_Infrared',
+  'Himawari_AHI_Band13_Clean_Infrared',
+];
+const CLOUD_REFRESH_MS = 10 * 60 * 1000;
+const clouds = { ts: Math.floor(Date.now() / CLOUD_REFRESH_MS), timer: null };
+const cloudBucket = () => Math.floor(Date.now() / CLOUD_REFRESH_MS);
+
+const cloudSats = IR_LAYERS.map((id, i) => L.tileLayer.wms(GIBS_WMS, {
+  layers: id, format: 'image/png', transparent: true, version: '1.3.0',
+  pane: 'cloudPane', opacity: 0.85, maxZoom: 18, ts: cloudBucket(),
+  attribution: i ? '' : 'Clouds &copy; <a href="https://earthdata.nasa.gov/gibs" target="_blank" rel="noopener">NASA GIBS</a>',
+}));
+const cloudLayer = L.layerGroup(cloudSats);
+
+// The newest image always sits at the same URL, so a 10-minute bucket in the
+// query string is what makes the browser fetch a fresh one.
+function refreshClouds() {
+  const ts = cloudBucket();
+  if (ts === clouds.ts) return;
+  clouds.ts = ts;
+  cloudSats.forEach((l) => l.setParams({ ts }));
+  sync3dOverlays();
+}
+cloudLayer.on('add', () => {
+  refreshClouds();
+  clearInterval(clouds.timer);
+  clouds.timer = setInterval(refreshClouds, 60 * 1000);
+  sync3dOverlays();
+});
+cloudLayer.on('remove', () => {
+  clearInterval(clouds.timer);
+  clouds.timer = null;
+  sync3dOverlays();
+});
+
+// ----------------------------------------------- rain / snow / ice (US only)
+// Precipitation type from NOAA's HRRR model, tiled by the Iowa Environmental
+// Mesonet: rain, snow, freezing rain and ice each get their own colour ramp.
+// HRRR runs hourly and IEM has each run up about 1h50 after it starts, so we
+// ask for the run two hours back at the 15-minute forecast step nearest now.
+// Covers the lower 48 only.
+const PTYPE_REFRESH_MS = 5 * 60 * 1000;
+const PTYPE_BOUNDS = [[20, -135], [53, -59]];
+const PTYPE_LEGEND = 'https://mesonet.agron.iastate.edu/GIS/legends/REFP.png';
+const ptype = { url: null, timer: null };
+
+function ptypeUrl(now = new Date()) {
+  const run = new Date(now.getTime() - 2 * 3600 * 1000);
+  run.setUTCMinutes(0, 0, 0);
+  const step = Math.floor((now - run) / 60000 / 15) * 15;
+  const pad = (n, w = 2) => String(n).padStart(w, '0');
+  const stamp = run.getUTCFullYear() + pad(run.getUTCMonth() + 1) + pad(run.getUTCDate())
+    + pad(run.getUTCHours()) + '00';
+  return 'https://mesonet.agron.iastate.edu/cache/tile.py/1.0.0/hrrr::REFP-F'
+    + pad(step, 4) + '-' + stamp + '/{z}/{x}/{y}.png';
+}
+
+const ptypeLayer = L.tileLayer(BLANK_TILE, {
+  opacity: 0.75, maxNativeZoom: 9, maxZoom: 18, pane: 'precipPane',
+  bounds: L.latLngBounds(PTYPE_BOUNDS),
+  attribution: 'Rain/snow/ice: NOAA HRRR via <a href="https://mesonet.agron.iastate.edu/" target="_blank" rel="noopener">IEM</a>',
+});
+
+function updatePtype() {
+  const url = ptypeUrl();
+  if (url === ptype.url) return;
+  ptype.url = url;
+  ptypeLayer.setUrl(url);
+  sync3dOverlays();
+}
+ptypeLayer.on('add', () => {
+  updatePtype();
+  sync3dOverlays();
+  clearInterval(ptype.timer);
+  ptype.timer = setInterval(updatePtype, PTYPE_REFRESH_MS);
+});
+ptypeLayer.on('remove', () => {
+  clearInterval(ptype.timer);
+  ptype.timer = null;
+  sync3dOverlays();
 });
 
 L.control.layers(
   { 'Dark map': darkBase, 'Satellite': satelliteBase },
   {
     'Live radar': radarLayer,
-    'Clouds': wxClouds,
+    'Rain · snow · ice (US)': ptypeLayer,
+    'Live clouds (satellite)': cloudLayer,
+    'Cloud cover (forecast)': wxClouds,
     'Precipitation': wxPrecip,
     'Wind': wxWind,
     'Temperature': wxTemp,
   },
   { position: 'bottomleft', collapsed: false }
 ).addTo(map);
+
+// ------------------------------------------------------------ weather legend
+// Shows a key for whichever live weather layers are switched on. Colours for
+// the radar are RainViewer's Universal Blue table (rain and snow ramps).
+const RADAR_RAIN = ['#cec087', '#00a3e0', '#005588', '#ffaa00', '#c10000', '#ff77ff'];
+const RADAR_SNOW = ['#bfffff', '#7fbfff', '#4f8fff', '#2f6fff', '#0f4fff', '#002fff'];
+const legend = L.control({ position: 'bottomleft' });
+legend.onAdd = () => {
+  const box = L.DomUtil.create('div', 'wxlegend hidden');
+  L.DomEvent.disableClickPropagation(box);
+  L.DomEvent.disableScrollPropagation(box);
+  return box;
+};
+legend.addTo(map);
+
+const ramp = (colors) =>
+  '<span class="ramp" style="background:linear-gradient(90deg,' + colors.join(',') + ')"></span>';
+
+function renderLegend() {
+  const rows = [];
+  if (map.hasLayer(radarLayer)) {
+    rows.push('<div class="lgrow"><b>Live radar</b>'
+      + '<span class="lgname">Rain</span>' + ramp(RADAR_RAIN)
+      + '<span class="lgname">Snow</span>' + ramp(RADAR_SNOW)
+      + '<span class="lglbl"><span>light</span><span>heavy</span></span></div>');
+  }
+  if (map.hasLayer(ptypeLayer)) {
+    rows.push('<div class="lgrow"><b>Rain · snow · ice (US)</b>'
+      + '<img src="' + PTYPE_LEGEND + '" alt="Rain, snow, freezing rain and ice colour key">'
+      + '<span class="lglbl"><span>HRRR model, near now</span><span>lower 48</span></span></div>');
+  }
+  if (map.hasLayer(cloudLayer)) {
+    rows.push('<div class="lgrow"><b>Live clouds</b>' + ramp(['#2a3440', '#9aa4ae', '#ffffff'])
+      + '<span class="lglbl"><span>low / thin</span><span>high / thick</span></span></div>');
+  }
+  const box = legend.getContainer();
+  box.innerHTML = rows.join('');
+  box.classList.toggle('hidden', !rows.length);
+}
+map.on('overlayadd overlayremove', renderLegend);
 
 const flightLayer = L.layerGroup().addTo(map);
 const atcLayer = L.layerGroup().addTo(map);
@@ -748,7 +889,7 @@ const MAPLIBRE_BASE = 'https://unpkg.com/maplibre-gl@' + MAPLIBRE_VER + '/dist/'
 const PLANE_PATH = 'M12 2c.6 0 1 .9 1 2v5.2l8 4.4v2l-8-2.4v4.5l2.6 1.8v1.6L12 20l-3.6.9v-1.6L11 17.7v-4.5L3 15.6v-2l8-4.4V4c0-1.1.4-2 1-2z';
 const PLANE_COLORS = ['#8b98a8', '#46d17f', '#ffb454', '#4ea1ff', '#ffffff'];
 
-const view3d = { on: false, map: null, ready: false, loading: null, radarUrl: null, popup: null };
+const view3d = { on: false, map: null, ready: false, loading: null, rasters: {}, popup: null };
 
 function loadAsset(tag, attrs) {
   return new Promise((resolve, reject) => {
@@ -870,7 +1011,7 @@ function build3dMap() {
     view3d.ready = true;
     sync3dFlights();
     sync3dRoute();
-    sync3dRadar();
+    sync3dOverlays();
   });
   return m;
 }
@@ -917,20 +1058,40 @@ function sync3dRoute() {
   view3d.map.getSource('route3d').setData({ type: 'FeatureCollection', features });
 }
 
-// Mirrors the 2D "Live radar" switch onto the globe.
-function sync3dRadar() {
-  if (!view3d.ready) return;
+// Mirrors the 2D live weather switches onto the globe: clouds lowest, then
+// radar, then rain/snow/ice, all under the route lines.
+const OVERLAY_ORDER = ['clouds0', 'clouds1', 'clouds2', 'radar', 'ptype'];
+
+function cloudTiles(id) {
+  return GIBS_WMS + '?SERVICE=WMS&REQUEST=GetMap&VERSION=1.3.0&STYLES=&FORMAT=image/png'
+    + '&TRANSPARENT=true&CRS=EPSG:3857&WIDTH=256&HEIGHT=256&LAYERS=' + id
+    + '&TS=' + clouds.ts + '&BBOX={bbox-epsg-3857}';
+}
+
+function set3dRaster(id, tiles, source, opacity) {
   const m = view3d.map;
-  const want = map.hasLayer(radarLayer) && radar.url ? radar.url : null;
-  if (want === view3d.radarUrl) return;
-  if (m.getLayer('radar')) m.removeLayer('radar');
-  if (m.getSource('radar')) m.removeSource('radar');
-  view3d.radarUrl = want;
-  if (!want) return;
-  m.addSource('radar', { type: 'raster', tiles: [want], tileSize: 256, maxzoom: 7,
-    attribution: 'Radar &copy; RainViewer' });
-  m.addLayer({ id: 'radar', type: 'raster', source: 'radar',
-    paint: { 'raster-opacity': 0.7 } }, 'route-flown');
+  const key = tiles || null;
+  if (view3d.rasters[id] === key) return;
+  if (m.getLayer(id)) m.removeLayer(id);
+  if (m.getSource(id)) m.removeSource(id);
+  view3d.rasters[id] = key;
+  if (!tiles) return;
+  m.addSource(id, Object.assign({ type: 'raster', tiles: [tiles], tileSize: 256 }, source));
+  const later = OVERLAY_ORDER.slice(OVERLAY_ORDER.indexOf(id) + 1).find((l) => m.getLayer(l));
+  m.addLayer({ id, type: 'raster', source: id, paint: { 'raster-opacity': opacity } },
+    later || 'route-flown');
+}
+
+function sync3dOverlays() {
+  if (!view3d.ready) return;
+  const cloudsOn = map.hasLayer(cloudLayer);
+  IR_LAYERS.forEach((l, i) => set3dRaster('clouds' + i, cloudsOn ? cloudTiles(l) : null,
+    i ? {} : { attribution: 'Clouds &copy; NASA GIBS' }, 0.5));
+  set3dRaster('radar', map.hasLayer(radarLayer) && radar.url ? radar.url : null,
+    { maxzoom: 7, attribution: 'Radar &copy; RainViewer' }, 0.7);
+  const [[s, w], [n, e]] = PTYPE_BOUNDS;
+  set3dRaster('ptype', map.hasLayer(ptypeLayer) && ptype.url ? ptype.url : null,
+    { maxzoom: 9, bounds: [w, s, e, n], attribution: 'Rain/snow/ice: NOAA HRRR via IEM' }, 0.75);
 }
 
 async function set3d(on) {
@@ -966,7 +1127,7 @@ async function set3d(on) {
     view3d.map.resize();
     view3d.map.jumpTo({ center: [ll.lng, ll.lat], zoom: Math.max(map.getZoom() - 1, 1) });
     sync3dFlights();
-    sync3dRadar();
+    sync3dOverlays();
   }
   $('#status').textContent = state.flights.length + ' flights · 3D view';
 }
