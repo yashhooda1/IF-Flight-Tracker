@@ -71,9 +71,11 @@ ground speed, vertical speed, track, aircraft type and livery, plus its flown tr
 **Destination panel** (when you click a flight) — arrival airport (ICAO/IATA, name,
 city, field elevation, local time), a live **ETA** computed from the aircraft's
 position and ground speed, current **weather** at the destination with a 5-day
-forecast strip (switch between **°C** and **°F** in the weather header; °F also shows
-visibility in statute miles, and the choice is remembered), and a **photo** of the
-arrival city. Airport data comes from an
+forecast strip, the same weather block for the **origin** airport (switch between **°C**
+and **°F** in either weather header; °F also shows visibility in statute miles, and the
+choice is remembered), and a **photo** of the arrival city. Drag the card by its grip
+bar or title to move it off the map controls; it remembers where you put it, and a
+double-click on the grip puts it back. Airport data comes from an
 offline catalogue (`airportsdata`), so it's instant and needs no network.
 
 **Map layers** (bottom-left control) — switch the base map between the dark vector

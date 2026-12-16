@@ -530,7 +530,9 @@ async function loadDestination(f) {
       '<div class="sub">' + esc([o.city, o.country].filter(Boolean).join(', ')) + '</div></div>' +
       (olt ? '<div class="localtime">' + esc(olt) + '<div class="sub">local</div></div>' : '') +
       '</div>' +
-      '<div class="sub" style="margin-bottom:12px">' + esc(o.name) + '</div>';
+      '<div class="sub">' + esc(o.name) + '</div>' +
+      (o.latitude != null ? '<div id="wxOrigin" class="sub">loading weather…</div>' : '') +
+      '<div style="margin-bottom:12px"></div>';
   } else if (dest.originIcao) {
     originHtml = '<div class="hint">Origin</div>' +
       '<div class="callsign" style="margin-bottom:12px">' + esc(dest.originIcao) + '</div>';
@@ -563,27 +565,33 @@ async function loadDestination(f) {
     if (state.route3d) { state.route3d.dest = [a.latitude, a.longitude]; sync3dRoute(); }
   }
 
-  loadWeather(a);
+  state.wx = {};
+  if (o && o.latitude != null) loadWeather(o, 'wxOrigin', f.flightId);
+  loadWeather(a, 'wxBox', f.flightId);
   loadPhoto(a.city, f.flightId);
 }
 
-async function loadWeather(a) {
+// Weather boxes in the flight card, by element id, with their headings.
+const WX_BOXES = { wxOrigin: 'Weather at departure', wxBox: 'Weather at arrival' };
+
+async function loadWeather(a, boxId, flightId) {
   let wx;
   try {
     wx = await api('/api/wx?lat=' + a.latitude + '&lon=' + a.longitude);
-  } catch (_) { const b = $('#wxBox'); if (b) b.textContent = 'Weather unavailable.'; return; }
-  const b = $('#wxBox');
+  } catch (_) { const b = $('#' + boxId); if (b) b.textContent = 'Weather unavailable.'; return; }
+  if (flightId !== state.selectedFlightId) return;      // selection moved on
+  const b = $('#' + boxId);
   if (!b) return;
 
   if (wx.provider === 'unavailable') {
     b.innerHTML = '<span class="sub">Add an OpenWeatherMap key (IF_OWM_API_KEY) for live weather.</span>';
     return;
   }
-  state.wx = wx;          // kept so the °C/°F switch can re-render without refetching
-  renderWeather();
+  state.wx[boxId] = wx;   // kept so the °C/°F switch can re-render without refetching
+  renderWeather(boxId);
 }
 
-// Units for the arrival weather. °C pairs with km visibility, °F with statute
+// Units for the departure and arrival weather. °C pairs with km visibility, °F with statute
 // miles (as in US METARs). Wind stays in knots either way. The choice is saved
 // in localStorage so it sticks between visits.
 const UNIT_KEY = 'ift.tempUnit';
@@ -600,19 +608,19 @@ const toVis = (km) => {
 function setTempUnit(u) {
   tempUnit = u === 'F' ? 'F' : 'C';
   try { localStorage.setItem(UNIT_KEY, tempUnit); } catch (_) {}
-  renderWeather();
+  Object.keys(WX_BOXES).forEach(renderWeather);   // keep departure and arrival in step
 }
 
-function renderWeather() {
-  const b = $('#wxBox');
-  const wx = state.wx;
+function renderWeather(boxId) {
+  const b = $('#' + boxId);
+  const wx = state.wx && state.wx[boxId];
   if (!b || !wx || !wx.current) return;
   const c = wx.current;
   const icon = owmIcon(c.icon);
   const unitBtn = (u) => '<button type="button" data-unit="' + u + '"' +
     (tempUnit === u ? ' class="on"' : '') + '>°' + u + '</button>';
   b.innerHTML =
-    '<div class="wxhead"><span class="hint">Weather at arrival</span>' +
+    '<div class="wxhead"><span class="hint">' + WX_BOXES[boxId] + '</span>' +
     '<span class="unitsw" title="Temperature units">' + unitBtn('C') + unitBtn('F') + '</span></div>' +
     '<div class="wxnow">' +
     (icon ? '<img src="' + icon + '" width="48" height="48" alt="">' : '') +
@@ -1001,6 +1009,63 @@ $('#detailClose').onclick = () => {
   renderFlights();
 };
 $('#show3d').onchange = (e) => set3d(e.target.checked);
+
+// ------------------------------------------------- draggable flight details card
+// Drag the card by its grip bar (or its title) to uncover the map controls.
+// The spot is saved in localStorage; double-click the grip to put it back.
+const DETAIL_POS_KEY = 'ift.detailPos';
+const detailEl = $('#detail');
+
+function placeDetail(left, top) {
+  const w = detailEl.offsetWidth || 320;
+  const x = Math.min(Math.max(left, 0), Math.max(window.innerWidth - w, 0));
+  const y = Math.min(Math.max(top, 0), Math.max(window.innerHeight - 60, 0));
+  detailEl.style.left = x + 'px';
+  detailEl.style.top = y + 'px';
+  detailEl.style.right = 'auto';
+  detailEl.style.maxHeight = Math.max(window.innerHeight - y - 12, 160) + 'px';
+  return { left: x, top: y };
+}
+
+function resetDetailPos() {
+  detailEl.style.left = detailEl.style.top = detailEl.style.right = detailEl.style.maxHeight = '';
+  try { localStorage.removeItem(DETAIL_POS_KEY); } catch (_) {}
+}
+
+(function restoreDetailPos() {
+  try {
+    const p = JSON.parse(localStorage.getItem(DETAIL_POS_KEY) || 'null');
+    if (p && Number.isFinite(p.left) && Number.isFinite(p.top)) placeDetail(p.left, p.top);
+  } catch (_) {}
+})();
+
+detailEl.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0 || !e.target.closest('.draghandle, #detailBody > h2')) return;
+  e.preventDefault();
+  const r = detailEl.getBoundingClientRect();
+  const dx = e.clientX - r.left;
+  const dy = e.clientY - r.top;
+  detailEl.classList.add('dragging');
+  detailEl.setPointerCapture(e.pointerId);
+  let pos = { left: r.left, top: r.top };
+  const move = (ev) => { pos = placeDetail(ev.clientX - dx, ev.clientY - dy); };
+  const up = () => {
+    detailEl.classList.remove('dragging');
+    detailEl.removeEventListener('pointermove', move);
+    detailEl.removeEventListener('pointerup', up);
+    detailEl.removeEventListener('pointercancel', up);
+    try { localStorage.setItem(DETAIL_POS_KEY, JSON.stringify(pos)); } catch (_) {}
+  };
+  detailEl.addEventListener('pointermove', move);
+  detailEl.addEventListener('pointerup', up);
+  detailEl.addEventListener('pointercancel', up);
+});
+$('#detailDrag').addEventListener('dblclick', resetDetailPos);
+
+// Keep a moved card on screen when the window shrinks.
+window.addEventListener('resize', () => {
+  if (detailEl.style.left) placeDetail(parseFloat(detailEl.style.left), parseFloat(detailEl.style.top));
+});
 $('#showAtc').onchange = (e) => (e.target.checked ? map.addLayer(atcLayer) : map.removeLayer(atcLayer));
 $('#showAirports').onchange = (e) =>
   (e.target.checked ? map.addLayer(airportLayer) : map.removeLayer(airportLayer));
