@@ -81,11 +81,20 @@ button:hover { border-color: var(--accent); }
 
 /* -------------------------------------------------------------- detail card */
 .detail {
-  position: absolute; z-index: 600; top: 66px; right: 12px; width: 320px; max-height: 78vh;
+  position: absolute; z-index: 600; top: 66px; right: 12px; width: 320px;
+  /* Stops short of the bottom-right zoom / globe controls. */
+  max-height: calc(100vh - 66px - 130px);
   overflow-y: auto; padding: 14px; border-radius: 10px;
   background: var(--panel); border: 1px solid var(--border); backdrop-filter: blur(8px);
 }
 .detail.hidden { display: none; }
+.draghandle { position: absolute; top: 0; left: 0; right: 34px; height: 16px; cursor: grab;
+  touch-action: none; user-select: none; }
+.draghandle::after { content: ''; position: absolute; top: 6px; left: 50%; width: 36px; height: 4px;
+  margin-left: -18px; border-radius: 2px; background: var(--border); }
+.draghandle:hover::after { background: var(--muted); }
+#detailBody > h2 { cursor: grab; touch-action: none; user-select: none; }
+.detail.dragging, .detail.dragging .draghandle, .detail.dragging #detailBody > h2 { cursor: grabbing; }
 .detail .close { position: absolute; top: 8px; right: 8px; background: none; border: none;
   color: var(--muted); font-size: 18px; line-height: 1; }
 .detail h2 { margin: 0 0 2px; font-size: 17px; }
@@ -234,6 +243,7 @@ table.log td { padding: 4px 4px; border-top: 1px solid var(--border); }
 </aside>
 
 <div id="detail" class="detail hidden">
+  <div class="draghandle" id="detailDrag" title="Drag to move · double-click to reset"></div>
   <button class="close" id="detailClose">&times;</button>
   <div id="detailBody"></div>
 </div>
